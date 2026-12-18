@@ -41,7 +41,11 @@ Data flows one way: `pose.py` → `counter.py` → `overlay.py` / `session.py`, 
 
 ## Versioning
 
-The project is in alpha and uses PEP 440 versions: `0.1.0a1`, `0.1.0a2`, … then `0.1.0b1`, `0.1.0rc1`, `0.1.0`. The version lives in two places that must match: `version` in `pyproject.toml` and `__version__` in `src/fitcv/__init__.py`. Run `uv lock` after bumping it. Git tags are `v` + the version (e.g. `v0.1.0a1`).
+The project is in alpha and uses PEP 440 versions: `0.1.0a1`, `0.1.0a2`, … then `0.1.0b1`, `0.1.0rc1`, `0.1.0`. Git tags are `v` + the version (e.g. `v0.1.0a1`).
+
+**Don't bump versions by hand or in feature commits.** `.github/workflows/release.yml` does it on every push to `main`: it runs the tests, runs `scripts/bump_version.py` (default `pre`: `a1` → `a2`), commits `Release vX [skip ci]` as github-actions[bot], tags it, and deploys `docs/` to GitHub Pages. Running that workflow by hand lets you pick `beta` / `rc` / `release` / `patch` / `minor` / `major`. Because the bot commits to `main`, pull before pushing.
+
+The version is stored in four places, which `bump_version.py` keeps in sync: `pyproject.toml`, `src/fitcv/__init__.py`, the `fitcv` entry in `uv.lock`, and `<span id="version">` in the `docs/index.html` footer. `tests/test_version.py` fails if they differ. Pages is set to **Source: GitHub Actions**, not "deploy from branch".
 
 ## Adding an exercise
 

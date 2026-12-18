@@ -1,0 +1,87 @@
+# On every push to main: run tests, bump the version (default: next alpha),
+# commit + tag it, then deploy docs/ to GitHub Pages.
+# Run it by hand (Actions -> release -> Run workflow) to move to beta/rc/release
+# or start a new patch/minor/major.
+#
+# One-time setup: Settings -> Pages -> Build and deployment -> Source: "GitHub Actions".
+name: release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version bump"
+        type: choice
+        options: [pre, beta, rc, release, patch, minor, major]
+        default: pre
+
+# Run one release at a time so version bumps never race.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.bump.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main  # latest main, including bumps made by earlier runs
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Test
+        run: |
+          pip install numpy pytest
+          pytest -q
+
+      - name: Bump version
+        id: bump
+        env:
+          BUMP: ${{ inputs.bump || 'pre' }}
+        run: |
+          version="$(python scripts/bump_version.py "$BUMP")"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "New version: $version" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Re-test with new version
+        run: pytest -q tests/test_version.py
+
+      # Pushes made with GITHUB_TOKEN don't trigger workflows, so this can't loop.
+      - name: Commit and tag
+        env:
+          VERSION: ${{ steps.bump.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git commit -am "Release v$VERSION [skip ci]"
+          git tag -a "v$VERSION" -m "FitCV v$VERSION"
+          git push origin HEAD:main "v$VERSION"
+
+  deploy:
+    needs: bump
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: v${{ needs.bump.outputs.version }}
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs
+      - id: deployment
+        uses: actions/deploy-pages@v4

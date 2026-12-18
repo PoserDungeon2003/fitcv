@@ -30,8 +30,10 @@ git remote add origin https://github.com/<your-username>/fitcv.git
 git push -u origin main
 ```
 
-Then on GitHub go to **Settings → Pages → Build and deployment → Source: Deploy from a branch → Branch: `main` / folder: `/docs` → Save**.
-After about a minute, the app is live at `https://<your-username>.github.io/fitcv/`.
+Then on GitHub go to **Settings → Pages → Build and deployment → Source: GitHub Actions**.
+After that, every push to `main` runs `.github/workflows/release.yml`. It tests the code, bumps the version (`0.1.0a1` → `0.1.0a2` …), tags it and deploys `docs/`. The app is live at `https://<your-username>.github.io/fitcv/`, and its footer shows the current version.
+
+To move to beta, release candidate or a final release, open **Actions → release → Run workflow** and pick `beta`, `rc` or `release`.
 
 Notes:
 - The camera only works over HTTPS (GitHub Pages provides it) or on `localhost`.
@@ -68,8 +70,9 @@ fitcv/
 │   └── cli.py               # `fitcv` command
 ├── tests/                   # tests with synthetic skeletons
 ├── scripts/download_model.py
+├── scripts/bump_version.py  # version bumps (run by the release workflow)
 ├── data/                    # put your own recorded clips here (git-ignored)
-└── .github/workflows/ci.yml # runs pytest on every push
+└── .github/workflows/       # ci.yml: tests on every push; release.yml: version bump + Pages deploy
 ```
 
 ## Adding an exercise
