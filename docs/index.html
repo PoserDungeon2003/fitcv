@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FitCV – AI rep counter</title>
+<meta name="description" content="Count push-ups, squats, curls and sit-ups with your camera. Runs fully in your browser; no video leaves your device.">
+<style>
+  :root { --bg:#0f1115; --card:#181b22; --line:#2a2f3a; --text:#e8eaef; --muted:#9aa1ad; --accent:#4ade80; --bad:#f87171; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background:var(--bg); color:var(--text); }
+  main { max-width: 960px; margin: 0 auto; padding: 20px 16px 40px; }
+  h1 { font-size: 1.5rem; margin: 0 0 4px; }
+  h1 span { color: var(--accent); }
+  .sub { color: var(--muted); margin: 0 0 18px; font-size: .95rem; }
+  .controls { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px; }
+  select, button, label.file { font: inherit; background:var(--card); color:var(--text); border:1px solid var(--line);
+    border-radius:10px; padding:10px 14px; cursor:pointer; }
+  button.primary { background: var(--accent); color:#0b1a10; border-color: var(--accent); font-weight:600; }
+  button:disabled { opacity:.5; cursor:default; }
+  label.file input { display:none; }
+  .stage { position:relative; background:#000; border-radius:14px; overflow:hidden; aspect-ratio: 4/3; border:1px solid var(--line); }
+  canvas { width:100%; height:100%; display:block; object-fit: contain; }
+  canvas.mirror { transform: scaleX(-1); }
+  .placeholder { position:absolute; inset:0; display:grid; place-items:center; color:var(--muted); text-align:center; padding:20px; }
+  .hud { position:absolute; top:10px; left:10px; background:rgba(15,17,21,.82); border-radius:12px; padding:10px 14px; min-width:150px; }
+  .hud .reps { font-size: 2.6rem; font-weight:700; line-height:1; color:var(--accent); }
+  .hud .small { font-size:.8rem; color:var(--muted); margin-top:4px; }
+  .warn { position:absolute; left:10px; right:10px; bottom:10px; background:rgba(248,113,113,.92); color:#1a0505;
+    border-radius:10px; padding:8px 12px; font-weight:600; display:none; }
+  .bar { position:absolute; right:12px; top:12px; bottom:12px; width:12px; background:rgba(255,255,255,.15); border-radius:6px; overflow:hidden; }
+  .bar div { position:absolute; bottom:0; left:0; right:0; background:var(--accent); transition: height .08s; }
+  .grid { display:grid; grid-template-columns: 1fr 1fr; gap:12px; margin-top:14px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; }
+  .card h2 { font-size:1rem; margin:0 0 8px; }
+  .card p, .card li { color:var(--muted); font-size:.9rem; }
+  table { width:100%; border-collapse: collapse; font-size:.85rem; }
+  td, th { text-align:left; padding:4px 6px; border-bottom:1px solid var(--line); }
+  th { color:var(--muted); font-weight:500; }
+  .ok { color: var(--accent); } .no { color: var(--bad); }
+  footer { color:var(--muted); font-size:.8rem; margin-top:20px; }
+  @media (max-width: 640px) { .grid { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Fit<span>CV</span> · AI rep counter</h1>
+  <p class="sub">Count push-ups, squats, curls and sit-ups with your camera. Pose detection runs fully in your browser. No video leaves your device.</p>
+
+  <div class="controls">
+    <select id="exercise" aria-label="Exercise"></select>
+    <button id="startCam" class="primary">Start camera</button>
+    <button id="flipCam" disabled>Flip camera</button>
+    <label class="file">Use a video<input id="videoFile" type="file" accept="video/*"></label>
+    <button id="reset">Reset</button>
+    <button id="download" disabled>Download CSV</button>
+  </div>
+
+  <div class="stage">
+    <canvas id="canvas" width="640" height="480"></canvas>
+    <div class="placeholder" id="placeholder">Loading pose model…</div>
+    <div class="hud">
+      <div class="reps" id="reps">0</div>
+      <div class="small"><span id="good">0</span> with good form</div>
+      <div class="small" id="status">–</div>
+    </div>
+    <div class="bar"><div id="barFill" style="height:0%"></div></div>
+    <div class="warn" id="warn"></div>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <h2>How to film</h2>
+      <p id="tip"></p>
+      <ul>
+        <li>Put your phone or laptop 2–3 m away, side-on.</li>
+        <li>Start in the top position. Counting begins once it sees you there.</li>
+        <li>Good lighting helps the model a lot.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h2>This session</h2>
+      <table><thead><tr><th>#</th><th>Time</th><th>Depth</th><th>Form</th></tr></thead><tbody id="log"></tbody></table>
+    </div>
+  </div>
+
+  <footer>Built with MediaPipe Pose Landmarker. Part of the <a href="https://github.com/" style="color:inherit">fitcv</a> project. Not medical advice.</footer>
+</main>
+
+<!-- Not display:none: iOS Safari stops decoding frames of hidden videos, so keep it 1px and transparent. -->
+<video id="video" playsinline muted autoplay
+  style="position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;pointer-events:none"></video>
+
+<script type="module">
+import { PoseLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+
+// ---------- Exercise definitions (keep in sync with src/fitcv/exercises.py) ----------
+const EXERCISES = {
+  pushup: { name: "Push-up", joints: ["shoulder","elbow","wrist"], low: 90, high: 155,
+    checks: [{ joints: ["shoulder","hip","ankle"], min: 150, max: 180, phase: "any", msg: "Keep your body straight" }],
+    tip: "Film from the side with your whole body in frame." },
+  squat: { name: "Squat", joints: ["hip","knee","ankle"], low: 100, high: 160,
+    checks: [{ joints: ["shoulder","hip","knee"], min: 45, max: 180, phase: "down", msg: "Chest up, you're leaning too far forward" }],
+    tip: "Film from the side with your whole body in frame." },
+  curl: { name: "Bicep curl", joints: ["shoulder","elbow","wrist"], low: 50, high: 150,
+    checks: [{ joints: ["hip","shoulder","elbow"], min: 0, max: 35, phase: "any", msg: "Keep your elbow by your side" }],
+    tip: "Film from the side with your upper body in frame." },
+  situp: { name: "Sit-up", joints: ["shoulder","hip","knee"], low: 70, high: 115, checks: [],
+    tip: "Film from the side while lying down." },
+};
+const IDX = { nose:0, left_shoulder:11, right_shoulder:12, left_elbow:13, right_elbow:14, left_wrist:15, right_wrist:16,
+  left_hip:23, right_hip:24, left_knee:25, right_knee:26, left_ankle:27, right_ankle:28 };
+const SKELETON = [["left_shoulder","right_shoulder"],["left_hip","right_hip"],["left_shoulder","left_elbow"],["left_elbow","left_wrist"],
+  ["right_shoulder","right_elbow"],["right_elbow","right_wrist"],["left_shoulder","left_hip"],["right_shoulder","right_hip"],
+  ["left_hip","left_knee"],["left_knee","left_ankle"],["right_hip","right_knee"],["right_knee","right_ankle"]];
+const MIN_VIS = 0.5;
+
+// ---------- Geometry + rep counter (same logic as src/fitcv/counter.py) ----------
+function angleDeg(a, b, c) {
+  const bax = a[0]-b[0], bay = a[1]-b[1], bcx = c[0]-b[0], bcy = c[1]-b[1];
+  const n = Math.hypot(bax, bay) * Math.hypot(bcx, bcy);
+  if (!n) return 0;
+  return Math.acos(Math.max(-1, Math.min(1, (bax*bcx + bay*bcy) / n))) * 180 / Math.PI;
+}
+
+class RepCounter {
+  constructor(ex, smoothing = 0.5, minRepSec = 0.4) { this.ex = ex; this.alpha = smoothing; this.minRep = minRepSec; this.reset(); }
+  reset() { this.reps = 0; this.good = 0; this.stage = null; this.ema = null; this.history = []; }
+  needed() { const s = new Set(this.ex.joints); this.ex.checks.forEach(c => c.joints.forEach(j => s.add(j))); return [...s]; }
+  pickSide(lm) {
+    let best = null, bestVis = MIN_VIS;
+    for (const side of ["left","right"]) {
+      const pts = this.needed().map(j => lm[`${side}_${j}`]);
+      const vis = pts.reduce((s, p) => s + p[2], 0) / pts.length;
+      if (vis >= bestVis) { best = side; bestVis = vis; }
+    }
+    return best;
+  }
+  update(lm, t) {
+    const side = lm ? this.pickSide(lm) : null;
+    if (!side) return { angle: null, issues: [], side: null };
+    const A = js => angleDeg(...js.map(j => lm[`${side}_${j}`]));
+    const raw = A(this.ex.joints);
+    this.ema = this.ema == null ? raw : this.alpha * raw + (1 - this.alpha) * this.ema;
+    const angle = this.ema;
+    const issues = this.ex.checks.filter(c => !(c.phase === "down" && this.stage !== "down"))
+      .filter(c => { const a = A(c.joints); return a < c.min || a > c.max; }).map(c => c.msg);
+    let completed = null;
+    if (this.stage === null) { if (angle > this.ex.high) this.stage = "up"; }
+    else if (this.stage === "up") {
+      if (angle < this.ex.low) { this.stage = "down"; this.start = t; this.min = angle; this.repIssues = new Set(issues); }
+    } else {
+      this.min = Math.min(this.min, angle); issues.forEach(i => this.repIssues.add(i));
+      if (angle > this.ex.high) {
+        this.stage = "up";
+        if (t - this.start >= this.minRep) {
+          this.reps++;
+          completed = { index: this.reps, start: this.start, duration: t - this.start, minAngle: Math.round(this.min), issues: [...this.repIssues] };
+          if (!completed.issues.length) this.good++;
+          this.history.push(completed);
+        }
+      }
+    }
+    return { angle, issues, side, completed };
+  }
+}
+
+// ---------- UI ----------
+const $ = id => document.getElementById(id);
+const video = $("video"), canvas = $("canvas"), ctx = canvas.getContext("2d");
+let landmarker = null, counter = null, running = false, stream = null, facing = "user", lastTs = -1, t0 = 0;
+
+for (const [key, ex] of Object.entries(EXERCISES)) $("exercise").add(new Option(ex.name, key));
+function setExercise() {
+  counter = new RepCounter(EXERCISES[$("exercise").value]);
+  $("tip").textContent = EXERCISES[$("exercise").value].tip;
+  $("log").innerHTML = ""; renderHud({ angle: null, issues: [] });
+}
+$("exercise").onchange = setExercise; setExercise();
+$("reset").onclick = () => { counter.reset(); $("log").innerHTML = ""; $("download").disabled = true; renderHud({ angle: null, issues: [] }); };
+
+async function loadModel() {
+  const vision = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
+  const opts = delegate => ({ baseOptions: { modelAssetPath:
+    "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task", delegate },
+    runningMode: "VIDEO", numPoses: 1 });
+  try { landmarker = await PoseLandmarker.createFromOptions(vision, opts("GPU")); }
+  catch { landmarker = await PoseLandmarker.createFromOptions(vision, opts("CPU")); }
+  $("placeholder").textContent = "Press “Start camera” or choose a video";
+}
+loadModel().catch(e => { $("placeholder").textContent = "Could not load the pose model: " + e.message; });
+
+function showMessage(text) { $("placeholder").style.display = "grid"; $("placeholder").textContent = text; }
+
+function cameraError(e) {
+  switch (e && e.name) {
+    case "NotAllowedError": return "Camera permission denied. On iPhone: Settings → Safari → Camera → Allow, then reload the page.";
+    case "NotFoundError": case "OverconstrainedError": return "No camera found on this device.";
+    case "NotReadableError": return "The camera is being used by another app. Close it and try again.";
+    default: return "Could not start the camera: " + (e && e.message || e);
+  }
+}
+
+// Wait for the video size to be known before playing (iOS can report 0×0 otherwise).
+async function playVideo() {
+  if (video.readyState < 1) await new Promise(r => video.addEventListener("loadedmetadata", r, { once: true }));
+  await video.play();
+}
+
+async function startCamera() {
+  stopAll();
+  if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+    showMessage("The camera only works over HTTPS. Open the GitHub Pages link (https://…), not http://<your-computer's-IP>.");
+    return;
+  }
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+    video.removeAttribute("src"); video.srcObject = stream; video.loop = false;
+    canvas.classList.toggle("mirror", facing === "user");
+    await playVideo(); begin(); $("flipCam").disabled = false;
+  } catch (e) { stopAll(); showMessage(cameraError(e)); }
+}
+$("startCam").onclick = startCamera;
+$("flipCam").onclick = () => { facing = facing === "user" ? "environment" : "user"; startCamera(); };
+$("videoFile").onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  try {
+    stopAll(); video.srcObject = null; video.src = URL.createObjectURL(f);
+    canvas.classList.remove("mirror"); await playVideo(); begin();
+  } catch (err) { showMessage("Could not play this video: " + err.message); }
+};
+
+function stopAll() { running = false; if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; } }
+function begin() {
+  if (!landmarker) { showMessage("Model still loading, try again in a second"); return; }
+  canvas.width = video.videoWidth || 640; canvas.height = video.videoHeight || 480;
+  $("placeholder").style.display = "none"; running = true; t0 = performance.now(); requestAnimationFrame(loop);
+}
+
+function loop() {
+  if (!running) return;
+  if (video.readyState >= 2 && !video.paused) {
+    let ts = performance.now(); if (ts <= lastTs) ts = lastTs + 1; lastTs = ts;
+    let res;
+    try { res = landmarker.detectForVideo(video, ts); }
+    catch (e) { running = false; showMessage("Pose detection failed: " + e.message); return; }
+    const w = canvas.width, h = canvas.height;
+    ctx.drawImage(video, 0, 0, w, h);
+    let lm = null;
+    if (res.landmarks && res.landmarks.length) {
+      const p = res.landmarks[0];
+      lm = Object.fromEntries(Object.entries(IDX).map(([n, i]) => [n, [p[i].x * w, p[i].y * h, p[i].visibility ?? 0]]));
+    }
+    const t = video.srcObject ? (ts - t0) / 1000 : video.currentTime;
+    const r = counter.update(lm, t);
+    drawSkeleton(lm, r.issues.length > 0);
+    renderHud(r);
+    if (r.completed) addRow(r.completed);
+  }
+  if (video.ended) { running = false; $("placeholder").style.display = "grid"; $("placeholder").textContent = `Video finished: ${counter.reps} reps`; return; }
+  requestAnimationFrame(loop);
+}
+
+function drawSkeleton(lm, bad) {
+  if (!lm) return;
+  ctx.lineWidth = Math.max(3, canvas.width / 200); ctx.strokeStyle = bad ? "#f87171" : "#4ade80";
+  for (const [a, b] of SKELETON) {
+    const pa = lm[a], pb = lm[b];
+    if (pa[2] > MIN_VIS && pb[2] > MIN_VIS) { ctx.beginPath(); ctx.moveTo(pa[0], pa[1]); ctx.lineTo(pb[0], pb[1]); ctx.stroke(); }
+  }
+  ctx.fillStyle = "#fff";
+  for (const p of Object.values(lm)) if (p[2] > MIN_VIS) { ctx.beginPath(); ctx.arc(p[0], p[1], ctx.lineWidth * 1.4, 0, 7); ctx.fill(); }
+}
+
+function renderHud(r) {
+  $("reps").textContent = counter.reps; $("good").textContent = counter.good;
+  const ex = counter.ex;
+  $("status").textContent = r.angle == null ? "No body detected"
+    : `${counter.stage ?? "Get into start position"} · ${Math.round(r.angle)}°`;
+  const pct = r.angle == null ? 0 : Math.max(0, Math.min(1, (ex.high - r.angle) / (ex.high - ex.low))) * 100;
+  $("barFill").style.height = pct + "%";
+  const w = $("warn"); w.style.display = r.issues.length ? "block" : "none"; w.textContent = r.issues[0] || "";
+}
+
+function addRow(rep) {
+  const tr = document.createElement("tr");
+  const form = rep.issues.length ? `<span class="no">${rep.issues.join("; ")}</span>` : `<span class="ok">Good</span>`;
+  tr.innerHTML = `<td>${rep.index}</td><td>${rep.duration.toFixed(1)}s</td><td>${rep.minAngle}°</td><td>${form}</td>`;
+  $("log").prepend(tr); $("download").disabled = false;
+}
+
+$("download").onclick = () => {
+  const rows = [["rep","start_s","duration_s","min_angle","good","issues"],
+    ...counter.history.map(r => [r.index, r.start.toFixed(2), r.duration.toFixed(2), r.minAngle, !r.issues.length, `"${r.issues.join("; ")}"`])];
+  const blob = new Blob([rows.map(r => r.join(",")).join("\n")], { type: "text/csv" });
+  const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: `fitcv_${$("exercise").value}_${Date.now()}.csv` });
+  a.click();
+};
+</script>
+</body>
+</html>
