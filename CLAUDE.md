@@ -39,6 +39,10 @@ Data flows one way: `pose.py` → `counter.py` → `overlay.py` / `session.py`, 
 - Tests build synthetic skeletons (`pushup_pose` in `tests/test_counter.py`). Add tests for counter behaviour this way, not with real video.
 - `data/*`, `sessions/`, `models/*.task`, `*.mp4` and `*.mov` are git-ignored. Don't commit models or clips.
 
+## Versioning
+
+The project is in alpha and uses PEP 440 versions: `0.1.0a1`, `0.1.0a2`, … then `0.1.0b1`, `0.1.0rc1`, `0.1.0`. The version lives in two places that must match: `version` in `pyproject.toml` and `__version__` in `src/fitcv/__init__.py`. Run `uv lock` after bumping it. Git tags are `v` + the version (e.g. `v0.1.0a1`).
+
 ## Adding an exercise
 
 1. Add an entry to `EXERCISES` in `src/fitcv/exercises.py`.
